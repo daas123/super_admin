@@ -45,7 +45,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onNavigate, chil
       id: 'onboard',
       label: 'Onboard New Building',
       icon: PlusCircle,
-      show: hasPermission('MANAGE_BUILDINGS'),
+      show: user?.role === 'SUPER_ADMIN',
       badge: 'Bulk Gen',
     },
     {

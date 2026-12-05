@@ -25,10 +25,27 @@ import {
   Phone,
   ShieldCheck,
   Crown,
+  PieChart,
+  Bell,
+  Receipt,
+  Trash2,
+  Layers,
 } from 'lucide-react';
 import api from '../services/api';
 import { Society, Flat, MaintenanceBill } from '../types';
 import { useAuth } from '../context/AuthContext';
+import {
+  PendingApprovalsSection,
+  GenerateBillsModal,
+  ExpensesAndRevenueTab,
+  NoticesAndRulesTab,
+} from '../components/building/BuildingOperationsTabs';
+import { FinancialLedgerTab } from '../components/building/FinancialLedgerTab';
+import {
+  DeleteFlatModal,
+  DeleteWingModal,
+  BuildingStructureModal,
+} from '../components/building/BuildingStructureModals';
 
 interface BuildingDetailsProps {
   societyId: number;
@@ -71,24 +88,62 @@ export const getCommitteeBadge = (role?: string) => {
   }
 };
 
+type BuildingSubTab = 'flats' | 'committee' | 'bills' | 'expenses' | 'notices' | 'settings';
+const VALID_SUB_TABS = new Set<BuildingSubTab>(['flats', 'committee', 'bills', 'expenses', 'notices', 'settings']);
+
+const readSubTabFromUrl = (): BuildingSubTab => {
+  const raw = new URLSearchParams(window.location.search).get('subTab') as BuildingSubTab | null;
+  return raw && VALID_SUB_TABS.has(raw) ? raw : 'flats';
+};
+
 export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onNavigate }) => {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const canOverrideMaintenance = hasPermission('OVERRIDE_MAINTENANCE');
   const canManageFlats = hasPermission('MANAGE_FLATS');
   const canManageResidents = hasPermission('MANAGE_RESIDENTS');
+  const canManageExpenses = hasPermission('MANAGE_EXPENSES');
+  const canManageBuildings = hasPermission('MANAGE_BUILDINGS');
 
   const [society, setSociety] = useState<Society | null>(null);
   const [flats, setFlats] = useState<Flat[]>([]);
   const [bills, setBills] = useState<MaintenanceBill[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'flats' | 'bills' | 'settings'>('flats');
+  const [activeSubTab, setActiveSubTabState] = useState<BuildingSubTab>(readSubTabFromUrl);
+
+  const setActiveSubTab = (nextTab: BuildingSubTab) => {
+    setActiveSubTabState(nextTab);
+    const params = new URLSearchParams(window.location.search);
+    params.set('tab', 'building-details');
+    params.set('societyId', String(societyId));
+    params.set('subTab', nextTab);
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  };
+
+  useEffect(() => {
+    const onPopState = () => setActiveSubTabState(readSubTabFromUrl());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+  const [generateBillsModal, setGenerateBillsModal] = useState(false);
+  const [deleteFlatModal, setDeleteFlatModal] = useState<{ open: boolean; flat: Flat | null }>({ open: false, flat: null });
+  const [deleteWingModal, setDeleteWingModal] = useState<{ open: boolean; wingName: string; unitsCount: number }>({
+    open: false,
+    wingName: '',
+    unitsCount: 0,
+  });
+  const [structureModal, setStructureModal] = useState<{
+    open: boolean;
+    mode: 'ADD_WING' | 'ADD_FLOOR' | 'RENAME_WING';
+    wing?: string;
+  }>({ open: false, mode: 'ADD_WING' });
   const [viewMode, setViewMode] = useState<'floor' | 'table'>('floor');
 
   // Search & filter
   const [flatSearch, setFlatSearch] = useState('');
   const [selectedWing, setSelectedWing] = useState<string>('ALL');
-  const [billStatusFilter, setBillStatusFilter] = useState<string>('ALL');
 
   // Modal: Unlink Resident
   const [unlinkModal, setUnlinkModal] = useState<{
@@ -114,6 +169,10 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
     bill: MaintenanceBill | null;
   }>({ open: false, bill: null });
   const [overrideAmount, setOverrideAmount] = useState<string>('');
+  const [overrideFine, setOverrideFine] = useState<string>('0');
+  const [overrideFineReason, setOverrideFineReason] = useState<string>('');
+  const [overrideDeduction, setOverrideDeduction] = useState<string>('0');
+  const [overrideDeductionReason, setOverrideDeductionReason] = useState<string>('');
   const [overrideStatus, setOverrideStatus] = useState<string>('PAID');
   const [overrideReason, setOverrideReason] = useState<string>('');
 
@@ -266,14 +325,6 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
     return wingMap;
   }, [flats]);
 
-  // Filtered bills
-  const filteredBills = React.useMemo(() => {
-    return bills.filter((b) => {
-      const matchStatus = billStatusFilter === 'ALL' || b.status === billStatusFilter;
-      return matchStatus;
-    });
-  }, [bills, billStatusFilter]);
-
   // ─── Actions ─────────────────────────────────────────────────────────────
 
   // 1. Unlink resident (Discrepancy fix)
@@ -335,7 +386,11 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
 
     try {
       const res = await api.put(`/bills/${overrideModal.bill.id}/override`, {
-        amount: overrideAmount ? parseFloat(overrideAmount) : undefined,
+        amount: overrideAmount !== '' ? parseFloat(overrideAmount) : undefined,
+        fineAmount: overrideFine !== '' ? parseFloat(overrideFine) : undefined,
+        fineReason: overrideFineReason || undefined,
+        deductionAmount: overrideDeduction !== '' ? parseFloat(overrideDeduction) : undefined,
+        deductionReason: overrideDeductionReason || undefined,
         status: overrideStatus,
         reason: overrideReason.trim(),
       });
@@ -387,12 +442,18 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
     }
   };
 
-  // Helper to quickly update committee designation
-  const handleQuickCommitteeRoleChange = async (flat: Flat, newRole: string) => {
+  // Helper to quickly update committee designation (and optionally Admin access / replace existing holder)
+  const handleQuickCommitteeRoleChange = async (
+    flat: Flat,
+    newRole: string,
+    options?: { isBuildingAdmin?: boolean; replaceExisting?: boolean }
+  ) => {
     setActionError(null);
     try {
       const res = await api.put(`/flats/${flat.id}/committee-role`, {
         committeeRole: newRole,
+        ...(options?.isBuildingAdmin !== undefined && { isBuildingAdmin: options.isBuildingAdmin }),
+        ...(options?.replaceExisting !== undefined && { replaceExisting: options.replaceExisting }),
       });
       if (res.data.success) {
         setActionSuccess(res.data.message);
@@ -620,7 +681,7 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
       )}
 
       {/* ─── Omni-Control Hub Tabs ──────────────────────────────────────────── */}
-      <div className="flex items-center gap-2 border-b border-[#E0E5E0] pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E0E5E0] pb-3">
         <button
           onClick={() => setActiveSubTab('flats')}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${activeSubTab === 'flats'
@@ -629,7 +690,20 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
             }`}
         >
           <Home className="h-4 w-4" />
-          <span>Flats & Resident Discrepancies ({flats.length})</span>
+          <span>Flat and residents ({flats.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSubTab('committee')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${activeSubTab === 'committee'
+            ? 'bg-[#7B8C7E] text-white shadow-md shadow-[#7B8C7E]/25'
+            : 'text-[#6A7785] hover:text-[#1E242C] hover:bg-[#E4E9E0]'
+            }`}
+        >
+          <Crown className="h-4 w-4" />
+          <span>
+            Core Committee & Access ({flats.filter((f) => (f.committeeRole && f.committeeRole !== 'SOCIETY_MEMBER') || f.isBuildingAdmin).length})
+          </span>
         </button>
 
         <button
@@ -647,13 +721,44 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
             </span>
           )}
         </button>
+
+        <button
+          onClick={() => setActiveSubTab('expenses')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${activeSubTab === 'expenses'
+            ? 'bg-[#7B8C7E] text-white shadow-md shadow-[#7B8C7E]/25'
+            : 'text-[#6A7785] hover:text-[#1E242C] hover:bg-[#E4E9E0]'
+            }`}
+        >
+          <PieChart className="h-4 w-4" />
+          <span>Expenses & Revenue</span>
+        </button>
+
+        {canManageBuildings && (
+          <button
+            onClick={() => setActiveSubTab('notices')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${activeSubTab === 'notices'
+              ? 'bg-[#7B8C7E] text-white shadow-md shadow-[#7B8C7E]/25'
+              : 'text-[#6A7785] hover:text-[#1E242C] hover:bg-[#E4E9E0]'
+              }`}
+          >
+            <Bell className="h-4 w-4" />
+            <span>Notices & Rules</span>
+          </button>
+        )}
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          TAB 1: FLATS & RESIDENTS DISCREPANCY HUB
+          TAB 1: FLAT AND RESIDENTS
          ═══════════════════════════════════════════════════════════════════════ */}
       {activeSubTab === 'flats' && (
         <div className="space-y-4">
+          <PendingApprovalsSection
+            societyId={societyId}
+            canManageResidents={canManageResidents}
+            onApprovedOrRejected={loadData}
+            onNotifySuccess={(msg) => setActionSuccess(msg)}
+            onNotifyError={(msg) => setActionError(msg)}
+          />
           {/* Controls Bar */}
           <div className="p-4 rounded-2xl bg-white border border-[#E0E5E0] flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-3 flex-1">
@@ -714,14 +819,25 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
               </div>
             </div>
 
-            {canManageFlats && (
-              <button
-                onClick={() => setAddFlatModal(true)}
-                className="px-3.5 py-2 rounded-xl bg-[#7B8C7E] hover:bg-[#68776B] text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-[#7B8C7E]/25 transition-all self-start md:self-auto"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Add Missing Unit</span>
-              </button>
+            {isSuperAdmin && (
+              <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setStructureModal({ open: true, mode: 'ADD_WING' })}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F4F6F2] text-[#1E242C] border border-[#CBD4C7] text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all"
+                >
+                  <Layers className="h-4 w-4 text-[#7B8C7E]" />
+                  <span>Update Structure</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddFlatModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-[#7B8C7E] hover:bg-[#68776B] text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-[#7B8C7E]/25 transition-all"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Add Missing Unit</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -742,7 +858,7 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                       className="p-6 rounded-3xl bg-white border border-[#E0E5E0] shadow-sm space-y-5"
                     >
                       {/* Wing Header */}
-                      <div className="flex items-center justify-between border-b border-[#E0E5E0] pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0E5E0] pb-3">
                         <div className="flex items-center gap-2.5">
                           <span className="h-3 w-3 rounded-full bg-[#7B8C7E]" />
                           <h2 className="text-base font-bold text-[#1E242C]">Wing {wing}</h2>
@@ -750,6 +866,38 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                             ({floors.reduce((acc, f) => acc + f.flats.length, 0)} units total across {floors.length} floors)
                           </span>
                         </div>
+                        {isSuperAdmin && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setStructureModal({ open: true, mode: 'ADD_FLOOR', wing })}
+                              className="px-2.5 py-1 rounded-lg bg-[#F8FAF7] hover:bg-[#E4E9E0] text-[#1E242C] border border-[#E0E5E0] text-[11px] font-semibold"
+                            >
+                              + Add Floor
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStructureModal({ open: true, mode: 'RENAME_WING', wing })}
+                              className="px-2.5 py-1 rounded-lg bg-[#F8FAF7] hover:bg-[#E4E9E0] text-[#1E242C] border border-[#E0E5E0] text-[11px] font-semibold"
+                            >
+                              Rename Wing
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteWingModal({
+                                  open: true,
+                                  wingName: wing,
+                                  unitsCount: floors.reduce((acc, f) => acc + f.flats.length, 0),
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Delete Wing</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       {/* Floor by floor stack */}
@@ -896,22 +1044,24 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                                         )}
 
                                         <div className="flex items-center gap-1">
-                                          {/* Quick Admin Toggle */}
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              handleToggleBuildingAdmin(flat);
-                                            }}
-                                            className={`p-1 rounded transition-colors ${
-                                              flat.isBuildingAdmin
-                                                ? 'text-amber-600 bg-amber-100 hover:bg-amber-200'
-                                                : 'text-[#A0AAB2] hover:text-[#1E242C] hover:bg-[#F4F6F2]'
-                                            }`}
-                                            title={flat.isBuildingAdmin ? 'Remove Building Admin Rights' : 'Make Building Admin for Society'}
-                                          >
-                                            <ShieldCheck className="h-3.5 w-3.5" />
-                                          </button>
+                                          {/* Quick Admin Toggle (Super Admin only) */}
+                                          {isSuperAdmin && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleToggleBuildingAdmin(flat);
+                                              }}
+                                              className={`p-1 rounded transition-colors ${
+                                                flat.isBuildingAdmin
+                                                  ? 'text-amber-600 bg-amber-100 hover:bg-amber-200'
+                                                  : 'text-[#A0AAB2] hover:text-[#1E242C] hover:bg-[#F4F6F2]'
+                                              }`}
+                                              title={flat.isBuildingAdmin ? 'Remove Building Admin Rights' : 'Make Building Admin for Society'}
+                                            >
+                                              <ShieldCheck className="h-3.5 w-3.5" />
+                                            </button>
+                                          )}
 
                                           {/* Edit Button */}
                                           <button
@@ -925,6 +1075,21 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                                           >
                                             <Edit2 className="h-3 w-3" />
                                           </button>
+
+                                          {/* Delete Flat Button (Super Admin only) */}
+                                          {isSuperAdmin && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setDeleteFlatModal({ open: true, flat });
+                                              }}
+                                              className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                                              title="Delete Flat (Super Admin only)"
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                            </button>
+                                          )}
                                         </div>
                                       </div>
                                     </div>
@@ -1002,13 +1167,37 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                               </span>
                             </td>
 
-                            {/* Designation */}
+                            {/* Designation (Only Super Admin can assign/update/remove) */}
                             <td className="py-3 px-4">
-                              {(() => {
+                              {isSuperAdmin ? (
+                                <select
+                                  value={flat.committeeRole || 'SOCIETY_MEMBER'}
+                                  onChange={(e) => {
+                                    const nextRole = e.target.value;
+                                    handleQuickCommitteeRoleChange(flat, nextRole, {
+                                      isBuildingAdmin:
+                                        nextRole === 'SOCIETY_MEMBER'
+                                          ? false
+                                          : ['CHAIRMAN', 'SECRETARY', 'TREASURER'].includes(nextRole)
+                                          ? true
+                                          : flat.isBuildingAdmin,
+                                      replaceExisting: ['CHAIRMAN', 'SECRETARY', 'TREASURER'].includes(nextRole),
+                                    });
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-[#F8FAF7] border border-[#E0E5E0] text-[11px] font-semibold text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                                >
+                                  <option value="SOCIETY_MEMBER">🏠 Society Member</option>
+                                  <option value="CHAIRMAN">👑 Chairman</option>
+                                  <option value="SECRETARY">📝 Secretary</option>
+                                  <option value="TREASURER">💼 Treasurer</option>
+                                  <option value="COMMITTEE_MEMBER">🛡️ Core Committee</option>
+                                </select>
+                              ) : (() => {
                                 const badge = getCommitteeBadge(flat.committeeRole);
                                 return (
                                   <span
                                     className={`text-[10px] font-semibold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${badge.className}`}
+                                    title="Only Super Admin can modify committee roles"
                                   >
                                     <span>{badge.icon}</span>
                                     <span>{badge.label}</span>
@@ -1017,21 +1206,35 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                               })()}
                             </td>
 
-                            {/* Building Admin */}
+                            {/* Building Admin (Only Super Admin can grant/revoke) */}
                             <td className="py-3 px-4">
-                              <button
-                                type="button"
-                                onClick={() => handleToggleBuildingAdmin(flat)}
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border inline-flex items-center gap-1 transition-all ${
-                                  flat.isBuildingAdmin
-                                    ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
-                                    : 'bg-[#F4F6F2] text-[#6A7785] hover:text-[#1E242C] border-[#E0E5E0] hover:bg-[#E4E9E0]'
-                                }`}
-                                title={flat.isBuildingAdmin ? 'Click to revoke Building Admin' : 'Click to promote to Building Admin'}
-                              >
-                                <ShieldCheck className="h-3 w-3" />
-                                <span>{flat.isBuildingAdmin ? '★ Admin' : 'Make Admin'}</span>
-                              </button>
+                              {isSuperAdmin ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleBuildingAdmin(flat)}
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border inline-flex items-center gap-1 transition-all ${
+                                    flat.isBuildingAdmin
+                                      ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                                      : 'bg-[#F4F6F2] text-[#6A7785] hover:text-[#1E242C] border-[#E0E5E0] hover:bg-[#E4E9E0]'
+                                  }`}
+                                  title={flat.isBuildingAdmin ? 'Click to revoke Building Admin' : 'Click to promote to Building Admin'}
+                                >
+                                  <ShieldCheck className="h-3 w-3" />
+                                  <span>{flat.isBuildingAdmin ? '★ Admin' : 'Make Admin'}</span>
+                                </button>
+                              ) : (
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border inline-flex items-center gap-1 ${
+                                    flat.isBuildingAdmin
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-[#F4F6F2] text-[#6A7785] border-[#E0E5E0]'
+                                  }`}
+                                  title="Only Super Admin can grant or remove Building Admin access"
+                                >
+                                  <ShieldCheck className="h-3 w-3" />
+                                  <span>{flat.isBuildingAdmin ? '★ Admin' : 'Member'}</span>
+                                </span>
+                              )}
                             </td>
 
                             {/* Maintenance Fee */}
@@ -1153,6 +1356,16 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                                     <span>Link</span>
                                   </button>
                                 )}
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteFlatModal({ open: true, flat })}
+                                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors"
+                                    title="Delete Flat (Super Admin only)"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1168,155 +1381,268 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          TAB 2: FINANCIALS & MAINTENANCE DISCREPANCY OVERRIDES
+          TAB 2: CORE COMMITTEE & ACCESS (UNLIMITED CORE MEMBERS & ADMINS)
          ═══════════════════════════════════════════════════════════════════════ */}
-      {activeSubTab === 'bills' && (
-        <div className="space-y-4">
-          {/* RBAC Warning Banner if user does NOT have OVERRIDE_MAINTENANCE */}
-          {!canOverrideMaintenance ? (
-            <div className="p-4 rounded-2xl bg-[#FDF6E3] border border-[#F0B429]/40 flex items-start gap-3 text-xs text-[#925C0C]">
-              <Lock className="h-5 w-5 shrink-0 text-[#D97706] mt-0.5" />
+      {activeSubTab === 'committee' && (() => {
+        const coreMembers = flats.filter(
+          (f) => (f.committeeRole && f.committeeRole !== 'SOCIETY_MEMBER') || f.isBuildingAdmin
+        );
+        const keyPosts: Array<{ role: 'CHAIRMAN' | 'SECRETARY' | 'TREASURER'; title: string; icon: string; accent: string }> = [
+          { role: 'CHAIRMAN', title: 'Chairman', icon: '👑', accent: 'border-amber-300 bg-amber-50/40' },
+          { role: 'SECRETARY', title: 'Secretary', icon: '📝', accent: 'border-indigo-300 bg-indigo-50/40' },
+          { role: 'TREASURER', title: 'Treasurer', icon: '💼', accent: 'border-emerald-300 bg-emerald-50/40' },
+        ];
+
+        return (
+          <div className="space-y-6">
+            {/* Info Banner */}
+            <div className="p-4 rounded-2xl bg-white border border-[#E0E5E0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
               <div>
-                <strong className="block font-bold text-[#925C0C]">
-                  Maintenance Bill Overrides Locked for Your Staff Account
-                </strong>
-                <span>
-                  You have read-only access to view building financials. Altering amounts or changing bill statuses is strictly restricted unless a Super Admin explicitly grants you the <code className="px-1.5 py-0.5 bg-[#FDF6E3] border border-[#F0B429]/30 rounded font-mono">OVERRIDE_MAINTENANCE</code> permission.
-                </span>
+                <h2 className="text-sm font-bold text-[#1E242C] flex items-center gap-2">
+                  <Crown className="h-4 w-4 text-amber-600" />
+                  <span>Society Core Committee & Building Admin Access</span>
+                </h2>
+                <p className="text-xs text-[#6A7785] mt-0.5">
+                  Each building can have any number of Core Committee members and Building Admins. Assign or update positions from <strong>Flat and residents</strong> (Super Admin only) or directly from the mobile app.
+                </p>
               </div>
-            </div>
-          ) : (
-            <div className="p-4 rounded-2xl bg-[#EBF4EC] border border-[#66A571]/40 flex items-center gap-3 text-xs text-[#2B6E38]">
-              <Unlock className="h-5 w-5 shrink-0 text-[#66A571]" />
-              <span>
-                <strong>Omni-Control Active:</strong> You have full clearance to override maintenance bills and correct ledger discrepancies directly. All changes will be logged in the immutable audit trail.
-              </span>
-            </div>
-          )}
-
-          {/* Filter Bar */}
-          <div className="p-4 rounded-2xl bg-white border border-[#E0E5E0] shadow-xs flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-[#6A7785] font-semibold uppercase">Status Filter:</span>
-              <div className="flex items-center gap-1.5">
-                {['ALL', 'PENDING', 'PAID', 'OVERDUE'].map((st) => (
-                  <button
-                    key={st}
-                    onClick={() => setBillStatusFilter(st)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${billStatusFilter === st
-                      ? 'bg-[#7B8C7E] text-white shadow-xs'
-                      : 'bg-white text-[#6A7785] hover:text-[#1E242C] border border-[#E0E5E0] hover:bg-[#F4F6F2]'
-                      }`}
-                  >
-                    {st}
-                  </button>
-                ))}
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="px-3 py-1.5 rounded-xl bg-[#F8FAF7] border border-[#E0E5E0] text-xs font-bold text-[#1E242C]">
+                  Core Committee: {flats.filter((f) => f.committeeRole && f.committeeRole !== 'SOCIETY_MEMBER').length}
+                </div>
+                <div className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
+                  Admins: {flats.filter((f) => f.isBuildingAdmin).length}
+                </div>
               </div>
             </div>
 
-            <span className="text-xs text-[#6A7785] font-mono">
-              Total Bills: {filteredBills.length}
-            </span>
-          </div>
+            {/* Key 3 Office Bearers */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {keyPosts.map((post) => {
+                const holder = flats.find((f) => f.committeeRole === post.role);
+                return (
+                  <div key={post.role} className={`p-5 rounded-2xl border ${post.accent} shadow-xs space-y-3`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#1E242C] flex items-center gap-1.5">
+                        <span>{post.icon}</span>
+                        <span>{post.title}</span>
+                      </span>
+                      {holder?.isBuildingAdmin && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500 text-white">
+                          ★ Admin Access
+                        </span>
+                      )}
+                    </div>
 
-          {/* Bills Table */}
-          <div className="rounded-2xl bg-white border border-[#E0E5E0] overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-[#1E242C]">
-                <thead className="bg-[#F8FAF7] text-[#6A7785] uppercase tracking-wider text-[11px] border-b border-[#E0E5E0]">
-                  <tr>
-                    <th className="py-3 px-4">Bill ID</th>
-                    <th className="py-3 px-4">Flat Unit</th>
-                    <th className="py-3 px-4">Billing Period</th>
-                    <th className="py-3 px-4">Total Amount</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4">Audit History</th>
-                    <th className="py-3 px-4 text-right">Omni Override</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E0E5E0]">
-                  {filteredBills.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-12 text-center text-[#A0AAB2]">
-                        No maintenance bills found for this society.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredBills.map((bill) => {
-                      const isPaid = bill.status === 'PAID';
-                      const history = bill.statusHistory || [];
+                    {holder ? (
+                      <div className="space-y-2">
+                        <div className="p-3 rounded-xl bg-white border border-[#E0E5E0]">
+                          <div className="text-sm font-bold text-[#1E242C]">
+                            {holder.ownerName || holder.flatUsers?.[0]?.user?.name || `Unit ${holder.flatNumber}`}
+                          </div>
+                          <div className="text-xs text-[#6A7785] font-mono mt-0.5">
+                            Wing {holder.wing} • Flat {holder.flatNumber}
+                            {holder.ownerPhone ? ` • ${holder.ownerPhone}` : ''}
+                          </div>
+                        </div>
 
-                      return (
-                        <tr key={bill.id} className="hover:bg-[#F8FAF7] transition-colors">
-                          <td className="py-3 px-4 font-mono text-[11px] text-[#6A7785]">
-                            #{bill.id.slice(0, 8)}
-                          </td>
-                          <td className="py-3 px-4 font-bold text-[#1E242C]">
-                            {bill.flat ? `${bill.flat.wing}-${bill.flat.flatNumber}` : 'Flat Unit'}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-[#6A7785]">
-                            Month {bill.month} / {bill.year}
-                          </td>
-                          <td className="py-3 px-4 font-extrabold text-[#1E242C]">
-                            ₹{parseFloat(bill.totalAmount || '0').toLocaleString('en-IN')}
+                        {isSuperAdmin && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBuildingAdmin(holder)}
+                              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                                holder.isBuildingAdmin
+                                  ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600'
+                                  : 'bg-white text-[#1E242C] border-[#CBD4C7] hover:bg-[#E4E9E0]'
+                              }`}
+                            >
+                              {holder.isBuildingAdmin ? 'Revoke Admin Access' : 'Grant Admin Access'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleQuickCommitteeRoleChange(holder, 'COMMITTEE_MEMBER')
+                              }
+                              className="py-1.5 px-2.5 rounded-lg text-[11px] font-semibold bg-white border border-[#E0E5E0] text-[#6A7785] hover:text-rose-600 hover:border-rose-200"
+                              title="Move to Core Committee Member"
+                            >
+                              Step Down
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-white/80 border border-dashed border-[#CBD4C7] text-xs text-[#6A7785] italic">
+                        No {post.title} assigned yet.
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Active Core Committee & Admin Roster */}
+            <div className="rounded-2xl bg-white border border-[#E0E5E0] overflow-hidden shadow-xs">
+              <div className="px-5 py-3.5 bg-[#F8FAF7] border-b border-[#E0E5E0] flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#1E242C]">
+                  Active Core Committee & Admin Access List ({coreMembers.length})
+                </h3>
+              </div>
+              {coreMembers.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[#6A7785]">
+                  No committee members or building admins assigned yet. Super Admin can assign them in the <strong>Flat and residents</strong> tab.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-[#1E242C]">
+                    <thead className="bg-[#F8FAF7] text-[#6A7785] uppercase text-[11px] border-b border-[#E0E5E0]">
+                      <tr>
+                        <th className="py-2.5 px-4">Unit</th>
+                        <th className="py-2.5 px-4">Member / Owner</th>
+                        <th className="py-2.5 px-4">Designation</th>
+                        <th className="py-2.5 px-4">Building Admin Access</th>
+                        {isSuperAdmin && <th className="py-2.5 px-4 text-right">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E0E5E0]">
+                      {coreMembers.map((flat) => (
+                        <tr key={flat.id} className="hover:bg-[#F8FAF7]">
+                          <td className="py-3 px-4 font-mono font-bold">
+                            Wing {flat.wing} • {flat.flatNumber}
                           </td>
                           <td className="py-3 px-4">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${isPaid
-                                ? 'bg-[#EBF4EC] text-[#2B6E38] border border-[#66A571]/40'
-                                : 'bg-[#FBEFEF] text-[#C53030] border border-[#E65C5C]/40'
-                                }`}
-                            >
-                              {bill.status}
+                            <span className="font-semibold block">
+                              {flat.ownerName || flat.flatUsers?.[0]?.user?.name || 'Unassigned'}
+                            </span>
+                            <span className="text-[11px] font-mono text-[#6A7785]">
+                              {flat.ownerPhone || flat.flatUsers?.[0]?.user?.phone || 'No phone'}
                             </span>
                           </td>
                           <td className="py-3 px-4">
-                            {history.length > 0 ? (
-                              <span
-                                className="text-[10px] font-mono text-amber-700 underline cursor-pointer"
-                                title={JSON.stringify(history, null, 2)}
+                            {isSuperAdmin ? (
+                              <select
+                                value={flat.committeeRole || 'SOCIETY_MEMBER'}
+                                onChange={(e) => {
+                                  const nextRole = e.target.value;
+                                  handleQuickCommitteeRoleChange(flat, nextRole, {
+                                    isBuildingAdmin:
+                                      nextRole === 'SOCIETY_MEMBER' ? false : flat.isBuildingAdmin,
+                                    replaceExisting: ['CHAIRMAN', 'SECRETARY', 'TREASURER'].includes(nextRole),
+                                  });
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E0E5E0] text-xs font-semibold text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
                               >
-                                {history.length} overrides logged
-                              </span>
+                                <option value="CHAIRMAN">👑 Chairman</option>
+                                <option value="SECRETARY">📝 Secretary</option>
+                                <option value="TREASURER">💼 Treasurer</option>
+                                <option value="COMMITTEE_MEMBER">🛡️ Core Committee Member</option>
+                                <option value="SOCIETY_MEMBER">🏠 Society Member (Remove)</option>
+                              </select>
                             ) : (
-                              <span className="text-[10px] text-[#A0AAB2]">Standard</span>
+                              <span>{getCommitteeBadge(flat.committeeRole).label}</span>
                             )}
                           </td>
-
-                          {/* Override Action */}
-                          <td className="py-3 px-4 text-right">
-                            {canOverrideMaintenance ? (
+                          <td className="py-3 px-4">
+                            {isSuperAdmin ? (
                               <button
-                                onClick={() => {
-                                  setOverrideModal({ open: true, bill });
-                                  setOverrideAmount(bill.totalAmount);
-                                  setOverrideStatus(bill.status);
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-[#FDF6E3] hover:bg-[#FBECC8] text-[#925C0C] border border-[#F0B429]/40 text-xs font-semibold flex items-center gap-1 ml-auto transition-colors"
+                                type="button"
+                                onClick={() => handleToggleBuildingAdmin(flat)}
+                                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-all ${
+                                  flat.isBuildingAdmin
+                                    ? 'bg-amber-500 text-white border-amber-600'
+                                    : 'bg-[#F4F6F2] text-[#6A7785] border-[#E0E5E0] hover:text-[#1E242C]'
+                                }`}
                               >
-                                <Edit2 className="h-3 w-3" />
-                                <span>Override Bill</span>
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                <span>{flat.isBuildingAdmin ? 'Admin Access ON' : 'Grant Admin Access'}</span>
                               </button>
                             ) : (
                               <span
-                                className="inline-flex items-center gap-1 text-[11px] text-[#A0AAB2] cursor-not-allowed opacity-60"
-                                title="Permission OVERRIDE_MAINTENANCE required"
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 ${
+                                  flat.isBuildingAdmin
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-[#F4F6F2] text-[#6A7785] border-[#E0E5E0]'
+                                }`}
                               >
-                                <Lock className="h-3 w-3 text-[#E65C5C]" />
-                                <span>Locked</span>
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                <span>{flat.isBuildingAdmin ? 'Admin Access ON' : 'No Admin Access'}</span>
                               </span>
                             )}
                           </td>
+                          {isSuperAdmin && (
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleQuickCommitteeRoleChange(flat, 'SOCIETY_MEMBER', {
+                                    isBuildingAdmin: false,
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200"
+                              >
+                                Remove from Committee
+                              </button>
+                            </td>
+                          )}
                         </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
-        </div>
+        );
+      })()}
+
+      {/* ═══════════════════════════════════════════════════════════════════════
+          TAB 3: FINANCIALS & MAINTENANCE LEDGER
+         ═══════════════════════════════════════════════════════════════════════ */}
+      {activeSubTab === 'bills' && (
+        <FinancialLedgerTab
+          flats={flats}
+          bills={bills}
+          canOverrideMaintenance={canOverrideMaintenance}
+          onOpenGenerateBills={() => setGenerateBillsModal(true)}
+          onOpenOverrideModal={(bill) => {
+            setOverrideModal({ open: true, bill });
+            setOverrideAmount(String(bill.baseAmount ?? bill.totalAmount ?? '0'));
+            setOverrideFine(String(bill.fineAmount ?? '0'));
+            setOverrideFineReason(bill.fineReason || '');
+            setOverrideDeduction(String(bill.deductionAmount ?? '0'));
+            setOverrideDeductionReason(bill.deductionReason || '');
+            setOverrideStatus(bill.status);
+          }}
+        />
       )}
+
+      {activeSubTab === 'expenses' && (
+        <ExpensesAndRevenueTab
+          societyId={societyId}
+          canManageExpenses={canManageExpenses}
+          onNotifySuccess={(msg) => setActionSuccess(msg)}
+          onNotifyError={(msg) => setActionError(msg)}
+        />
+      )}
+
+      {activeSubTab === 'notices' && canManageBuildings && (
+        <NoticesAndRulesTab
+          societyId={societyId}
+          onNotifySuccess={(msg) => setActionSuccess(msg)}
+          onNotifyError={(msg) => setActionError(msg)}
+        />
+      )}
+
+      <GenerateBillsModal
+        open={generateBillsModal}
+        societyId={societyId}
+        defaultAmount={society?.defaultMaintenanceAmount}
+        onClose={() => setGenerateBillsModal(false)}
+        onGenerated={loadData}
+        onNotifySuccess={(msg) => setActionSuccess(msg)}
+        onNotifyError={(msg) => setActionError(msg)}
+      />
 
       {/* ─── MODAL: UNLINK RESIDENT (DISCREPANCY RESOLUTION) ────────────────── */}
       {unlinkModal.open && (
@@ -1485,35 +1811,94 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
               (Month {overrideModal.bill?.month}/{overrideModal.bill?.year}).
             </p>
 
-            <form onSubmit={handleOverrideBillSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#1E242C] mb-1">
-                  Adjust Total Amount (₹) *
-                </label>
-                <input
-                  type="number"
-                  required
-                  step="0.01"
-                  value={overrideAmount}
-                  onChange={(e) => setOverrideAmount(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono"
-                />
+            <form onSubmit={handleOverrideBillSubmit} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                    Base Maintenance (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    step="0.01"
+                    value={overrideAmount}
+                    onChange={(e) => setOverrideAmount(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                    Bill Status *
+                  </label>
+                  <select
+                    value={overrideStatus}
+                    onChange={(e) => setOverrideStatus(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                  >
+                    <option value="PAID">PAID (Offline / Dispute Settled)</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="OVERDUE">OVERDUE</option>
+                  </select>
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#1E242C] mb-1">
-                  Bill Status *
-                </label>
-                <select
-                  value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
-                >
-                  <option value="PAID">PAID (Offline / Dispute Settled)</option>
-                  <option value="PENDING">PENDING</option>
-                  <option value="OVERDUE">OVERDUE</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                    Fine / Penalty (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={overrideFine}
+                    onChange={(e) => setOverrideFine(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                    Deduction / Waiver (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={overrideDeduction}
+                    onChange={(e) => setOverrideDeduction(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs font-mono"
+                  />
+                </div>
               </div>
+
+              {(parseFloat(overrideFine) > 0 || parseFloat(overrideDeduction) > 0) && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                      Fine Reason
+                    </label>
+                    <input
+                      type="text"
+                      value={overrideFineReason}
+                      onChange={(e) => setOverrideFineReason(e.target.value)}
+                      placeholder="e.g. Parking violation"
+                      className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                      Deduction Reason
+                    </label>
+                    <input
+                      type="text"
+                      value={overrideDeductionReason}
+                      onChange={(e) => setOverrideDeductionReason(e.target.value)}
+                      placeholder="e.g. Advance credit"
+                      className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-[#1E242C] mb-1">
@@ -1521,7 +1906,7 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                 </label>
                 <textarea
                   required
-                  rows={3}
+                  rows={2}
                   value={overrideReason}
                   onChange={(e) => setOverrideReason(e.target.value)}
                   placeholder="e.g. Cheque received offline at head office / waiver approved for elevator breakdown"
@@ -1683,7 +2068,7 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className={isSuperAdmin ? 'grid grid-cols-2 gap-3' : ''}>
                   <div>
                     <label className="block text-xs font-semibold text-[#1E242C] mb-1">
                       Occupancy Status
@@ -1697,42 +2082,46 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                       <option value="TENANT">Tenant</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1E242C] mb-1">
-                      Society Designation
-                    </label>
-                    <select
-                      value={newCommitteeRole}
-                      onChange={(e) => setNewCommitteeRole(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
-                    >
-                      <option value="SOCIETY_MEMBER">🏠 Society Member (Default)</option>
-                      <option value="CHAIRMAN">👑 Chairman</option>
-                      <option value="SECRETARY">📝 Secretary</option>
-                      <option value="TREASURER">💼 Treasurer</option>
-                      <option value="COMMITTEE_MEMBER">🛡️ Core Committee Member</option>
-                    </select>
-                  </div>
+                  {isSuperAdmin && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                        Society Designation
+                      </label>
+                      <select
+                        value={newCommitteeRole}
+                        onChange={(e) => setNewCommitteeRole(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                      >
+                        <option value="SOCIETY_MEMBER">🏠 Society Member (Default)</option>
+                        <option value="CHAIRMAN">👑 Chairman</option>
+                        <option value="SECRETARY">📝 Secretary</option>
+                        <option value="TREASURER">💼 Treasurer</option>
+                        <option value="COMMITTEE_MEMBER">🛡️ Core Committee Member</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
 
-                {/* Building Admin Checkbox */}
-                <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newIsBuildingAdmin}
-                    onChange={(e) => setNewIsBuildingAdmin(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#CBD4C7] text-[#7B8C7E] focus:ring-0"
-                  />
-                  <div>
-                    <span className="text-xs font-bold text-[#1E242C] flex items-center gap-1.5">
-                      <ShieldCheck className="h-3.5 w-3.5 text-[#7B8C7E]" />
-                      <span>Designate as Building Admin</span>
-                    </span>
-                    <span className="text-[11px] text-[#6A7785] block">
-                      Grants society admin management controls in mobile app for this building.
-                    </span>
-                  </div>
-                </label>
+                {/* Building Admin Checkbox (Super Admin only) */}
+                {isSuperAdmin && (
+                  <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newIsBuildingAdmin}
+                      onChange={(e) => setNewIsBuildingAdmin(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#CBD4C7] text-[#7B8C7E] focus:ring-0"
+                    />
+                    <div>
+                      <span className="text-xs font-bold text-[#1E242C] flex items-center gap-1.5">
+                        <ShieldCheck className="h-3.5 w-3.5 text-[#7B8C7E]" />
+                        <span>Designate as Building Admin</span>
+                      </span>
+                      <span className="text-[11px] text-[#6A7785] block">
+                        Grants society admin management controls in mobile app for this building.
+                      </span>
+                    </div>
+                  </label>
+                )}
 
                 <p className="text-[11px] text-[#6A7785] bg-white p-2 rounded-lg border border-[#E0E5E0]">
                   💡 <strong>No Admin Approval Needed:</strong> When resident logs in with this phone number, they are verified immediately.
@@ -1832,9 +2221,10 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                   <input
                     type="text"
                     required
+                    disabled={!isSuperAdmin}
                     value={editFlatNumber}
                     onChange={(e) => setEditFlatNumber(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono"
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono disabled:bg-[#F4F6F2] disabled:text-[#6A7785]"
                   />
                 </div>
 
@@ -1843,9 +2233,10 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                     Unit Type
                   </label>
                   <select
+                    disabled={!isSuperAdmin}
                     value={editFlatType}
                     onChange={(e) => setEditFlatType(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] disabled:bg-[#F4F6F2] disabled:text-[#6A7785]"
                   >
                     <option value="FLAT">Residential Flat</option>
                     <option value="SHOP">Commercial Shop</option>
@@ -1863,9 +2254,10 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                   </label>
                   <input
                     type="number"
+                    disabled={!isSuperAdmin}
                     value={editFlatFloor}
                     onChange={(e) => setEditFlatFloor(parseInt(e.target.value, 10) || 1)}
-                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono"
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] font-mono disabled:bg-[#F4F6F2] disabled:text-[#6A7785]"
                   />
                 </div>
 
@@ -1875,10 +2267,11 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                   </label>
                   <input
                     type="text"
+                    disabled={!isSuperAdmin}
                     value={editFlatFloorName}
                     onChange={(e) => setEditFlatFloorName(e.target.value)}
                     placeholder="e.g. Ground Floor, Mezzanine, Penthouse"
-                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                    className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E] disabled:bg-[#F4F6F2] disabled:text-[#6A7785]"
                   />
                 </div>
               </div>
@@ -1922,7 +2315,7 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className={isSuperAdmin ? 'grid grid-cols-2 gap-3' : ''}>
                   <div>
                     <label className="block text-xs font-semibold text-[#1E242C] mb-1">
                       Occupancy Status
@@ -1936,42 +2329,51 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                       <option value="TENANT">Tenant</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#1E242C] mb-1">
-                      Society Designation
-                    </label>
-                    <select
-                      value={editCommitteeRole}
-                      onChange={(e) => setEditCommitteeRole(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
-                    >
-                      <option value="SOCIETY_MEMBER">🏠 Society Member (Default)</option>
-                      <option value="CHAIRMAN">👑 Chairman</option>
-                      <option value="SECRETARY">📝 Secretary</option>
-                      <option value="TREASURER">💼 Treasurer</option>
-                      <option value="COMMITTEE_MEMBER">🛡️ Core Committee Member</option>
-                    </select>
-                  </div>
+                  {isSuperAdmin && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1E242C] mb-1">
+                        Society Designation
+                      </label>
+                      <select
+                        value={editCommitteeRole}
+                        onChange={(e) => setEditCommitteeRole(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-[#E0E5E0] rounded-xl text-xs text-[#1E242C] focus:outline-none focus:border-[#7B8C7E]"
+                      >
+                        <option value="SOCIETY_MEMBER">🏠 Society Member (Default)</option>
+                        <option value="CHAIRMAN">👑 Chairman</option>
+                        <option value="SECRETARY">📝 Secretary</option>
+                        <option value="TREASURER">💼 Treasurer</option>
+                        <option value="COMMITTEE_MEMBER">🛡️ Core Committee Member</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
 
-                {/* Building Admin Checkbox */}
-                <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editIsBuildingAdmin}
-                    onChange={(e) => setEditIsBuildingAdmin(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#CBD4C7] text-[#7B8C7E] focus:ring-0"
-                  />
-                  <div>
-                    <span className="text-xs font-bold text-[#1E242C] flex items-center gap-1.5">
-                      <ShieldCheck className="h-3.5 w-3.5 text-[#7B8C7E]" />
-                      <span>Designate as Building Admin</span>
-                    </span>
-                    <span className="text-[11px] text-[#6A7785] block">
-                      Grants society admin management controls in mobile app for this building.
-                    </span>
+                {/* Building Admin Checkbox (Super Admin only) */}
+                {isSuperAdmin ? (
+                  <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editIsBuildingAdmin}
+                      onChange={(e) => setEditIsBuildingAdmin(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#CBD4C7] text-[#7B8C7E] focus:ring-0"
+                    />
+                    <div>
+                      <span className="text-xs font-bold text-[#1E242C] flex items-center gap-1.5">
+                        <ShieldCheck className="h-3.5 w-3.5 text-[#7B8C7E]" />
+                        <span>Designate as Building Admin</span>
+                      </span>
+                      <span className="text-[11px] text-[#6A7785] block">
+                        Grants society admin management controls in mobile app for this building.
+                      </span>
+                    </div>
+                  </label>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-[#FDF6E3] border border-[#F0B429]/40 text-[11px] text-[#925C0C] flex items-center gap-2">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Only Super Admin can assign, update, or remove Chairman, Secretary, Treasurer, Core Committee, or Admin access.</span>
                   </div>
-                </label>
+                )}
 
                 <p className="text-[11px] text-[#6A7785] bg-white p-2 rounded-lg border border-[#E0E5E0]">
                   💡 <strong>No Admin Approval Needed:</strong> When resident logs in with this phone number, they are verified immediately.
@@ -2039,25 +2441,83 @@ export const BuildingDetails: React.FC<BuildingDetailsProps> = ({ societyId, onN
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#E0E5E0]">
-                <button
-                  type="button"
-                  onClick={() => setEditFlatModal({ open: false, flat: null })}
-                  className="px-4 py-2 rounded-xl bg-white text-[#6A7785] text-xs font-semibold hover:bg-[#F4F6F2] border border-[#E0E5E0]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-[#7B8C7E] hover:bg-[#68776B] text-white text-xs font-semibold shadow-md shadow-[#7B8C7E]/25"
-                >
-                  Save Unit Settings
-                </button>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E0E5E0]">
+                {isSuperAdmin && editFlatModal.flat ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editFlatModal.flat!;
+                      setEditFlatModal({ open: false, flat: null });
+                      setDeleteFlatModal({ open: true, flat: target });
+                    }}
+                    className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete Unit</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditFlatModal({ open: false, flat: null })}
+                    className="px-4 py-2 rounded-xl bg-white text-[#6A7785] text-xs font-semibold hover:bg-[#F4F6F2] border border-[#E0E5E0]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-[#7B8C7E] hover:bg-[#68776B] text-white text-xs font-semibold shadow-md shadow-[#7B8C7E]/25"
+                  >
+                    Save Unit Settings
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <DeleteFlatModal
+        open={deleteFlatModal.open}
+        flat={deleteFlatModal.flat}
+        onClose={() => setDeleteFlatModal({ open: false, flat: null })}
+        onDeleted={(msg) => {
+          setActionSuccess(msg);
+          loadData();
+        }}
+        onError={(msg) => setActionError(msg)}
+      />
+
+      <DeleteWingModal
+        open={deleteWingModal.open}
+        societyId={societyId}
+        wingName={deleteWingModal.wingName}
+        unitsCount={deleteWingModal.unitsCount}
+        onClose={() => setDeleteWingModal({ open: false, wingName: '', unitsCount: 0 })}
+        onDeleted={(msg) => {
+          setSelectedWing('ALL');
+          setActionSuccess(msg);
+          loadData();
+        }}
+        onError={(msg) => setActionError(msg)}
+      />
+
+      <BuildingStructureModal
+        open={structureModal.open}
+        societyId={societyId}
+        existingWings={availableWings}
+        initialMode={structureModal.mode}
+        initialWing={structureModal.wing}
+        defaultMaintenance={society?.defaultMaintenanceAmount}
+        onClose={() => setStructureModal({ open: false, mode: 'ADD_WING' })}
+        onUpdated={(msg) => {
+          setActionSuccess(msg);
+          loadData();
+        }}
+        onError={(msg) => setActionError(msg)}
+      />
     </div>
   );
 };

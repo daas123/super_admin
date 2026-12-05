@@ -9,8 +9,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: 'https://maintainx-nodejs.onrender.com',
         changeOrigin: true,
+        secure: true,
       },
     },
   },

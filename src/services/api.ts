@@ -3,9 +3,8 @@ import axios from 'axios';
 const api = axios.create({
   baseURL:
     import.meta.env.VITE_API_BASE_URL ||
-    (import.meta.env.DEV
-      ? '/api/super-admin'
-      : 'https://maintainx-nodejs.onrender.com/api/super-admin'),
+    'https://maintainx-nodejs.onrender.com/api/super-admin',
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -25,9 +24,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       localStorage.removeItem('maintainx_super_admin_token');
       localStorage.removeItem('maintainx_super_admin_user');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
+      window.dispatchEvent(new Event('maintainx-super-admin-unauthorized'));
     }
     return Promise.reject(error);
   }

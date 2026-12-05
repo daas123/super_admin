@@ -90,7 +90,12 @@ export interface MaintenanceBill {
   baseAmount: string;
   lateFee: string;
   fineAmount: string;
+  fineReason?: string | null;
+  deductionAmount?: string;
+  deductionReason?: string | null;
   totalAmount: string;
+  billNo?: string | null;
+  dueDate?: string | null;
   status: 'PENDING' | 'PAID' | 'OVERDUE';
   statusHistory?: any[];
   flat?: {

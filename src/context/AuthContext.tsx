@@ -22,7 +22,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(() => {
     return localStorage.getItem('maintainx_super_admin_token');
   });
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(localStorage.getItem('maintainx_super_admin_token')));
 
   const refreshProfile = async () => {
     try {
@@ -32,12 +32,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(res.data.admin);
         localStorage.setItem('maintainx_super_admin_user', JSON.stringify(res.data.admin));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to refresh profile:', err);
+      const status = err?.response?.status;
+      if (status === 401 || status === 403 || !user) {
+        logout();
+      }
     } finally {
       setIsLoading(false);
     }
   };
+
+  useEffect(() => {
+    const handleUnauthorized = () => logout();
+    window.addEventListener('maintainx-super-admin-unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('maintainx-super-admin-unauthorized', handleUnauthorized);
+  }, []);
 
   useEffect(() => {
     if (token) {
